@@ -1,0 +1,103 @@
+---
+- name: Configure the PIP web server
+  hosts: web
+  become: true
+  vars:
+    node_exporter_version: "1.9.1"
+    ne_name: "node_exporter-{{ node_exporter_version }}.linux-amd64"
+    ne_url: "https://github.com/prometheus/node_exporter/releases/download/v{{ node_exporter_version }}"
+
+  tasks:
+    - name: Install packages
+      ansible.builtin.dnf:
+        name: [nginx, git, jq]
+        state: present
+
+    - name: Nginx is enabled and running
+      ansible.builtin.systemd_service:
+        name: nginx
+        state: started
+        enabled: true
+
+    - name: Ansible-managed page (leaves the Day 13 index.html alone)
+      ansible.builtin.copy:
+        dest: /usr/share/nginx/html/ansible.html
+        content: "<h1>PIP Day 15 - configured by Ansible</h1>\n"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: node_exporter system user
+      ansible.builtin.user:
+        name: node_exporter
+        system: true
+        shell: /sbin/nologin
+        create_home: false
+
+    - name: Download node_exporter (checksum verified)
+      ansible.builtin.get_url:
+        url: "{{ ne_url }}/{{ ne_name }}.tar.gz"
+        dest: "/tmp/{{ ne_name }}.tar.gz"
+        checksum: "sha256:{{ ne_url }}/sha256sums.txt"
+        mode: "0644"
+
+    - name: Unpack node_exporter
+      ansible.builtin.unarchive:
+        src: "/tmp/{{ ne_name }}.tar.gz"
+        dest: /opt
+        remote_src: true
+        creates: "/opt/{{ ne_name }}/node_exporter"
+
+    - name: Install the node_exporter binary
+      ansible.builtin.copy:
+        src: "/opt/{{ ne_name }}/node_exporter"
+        dest: /usr/local/bin/node_exporter
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"
+      notify: Restart node_exporter
+
+    - name: node_exporter systemd unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/node_exporter.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Prometheus node_exporter
+          After=network-online.target
+
+          [Service]
+          User=node_exporter
+          Group=node_exporter
+          ExecStart=/usr/local/bin/node_exporter
+          Restart=on-failure
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart node_exporter
+
+    - name: node_exporter is enabled and running
+      ansible.builtin.systemd_service:
+        name: node_exporter
+        state: started
+        enabled: true
+        daemon_reload: true
+
+    - name: Metrics endpoint answers locally
+      ansible.builtin.uri:
+        url: http://localhost:9100/metrics
+        return_content: false
+      register: metrics
+      until: metrics.status == 200
+      retries: 5
+      delay: 3
+
+  handlers:
+    - name: Restart node_exporter
+      ansible.builtin.systemd_service:
+        name: node_exporter
+        state: restarted
+        daemon_reload: true
